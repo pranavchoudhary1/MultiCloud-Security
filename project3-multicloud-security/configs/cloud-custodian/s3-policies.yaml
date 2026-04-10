@@ -1,0 +1,104 @@
+policies:
+
+  # Block public access on any S3 bucket that has public grants
+  - name: s3-block-public-access
+    resource: aws.s3
+    comment: |
+      Detects S3 buckets with public ACL grants and removes them.
+      Mapped to CIS AWS 2.1.5 and NIST AC-3.
+    filters:
+      - type: global-grants
+        operator: or
+        value: [READ, READ_ACP, WRITE, WRITE_ACP, FULL_CONTROL]
+    actions:
+      - type: delete-global-grants
+        grantees:
+          - AuthenticatedUsers
+          - AllUsers
+
+  # Enable versioning on S3 buckets that have it disabled
+  - name: s3-enable-versioning
+    resource: aws.s3
+    comment: |
+      Enables versioning on buckets where it is suspended or never enabled.
+      Mapped to CIS AWS 2.1.3.
+    filters:
+      - or:
+        - type: value
+          key: Versioning.Status
+          value: Suspended
+        - type: value
+          key: Versioning.Status
+          value: absent
+    actions:
+      - type: configure-versioning
+        enabled: true
+
+  # Enforce SSL-only access on S3 buckets
+  - name: s3-enforce-ssl
+    resource: aws.s3
+    comment: |
+      Adds a bucket policy denying non-SSL requests.
+      Mapped to CIS AWS 2.1.2 and NIST SC-8.
+    filters:
+      - type: missing-policy-statement
+        statement_ids:
+          - DenyNonSSLRequests
+    actions:
+      - type: set-statements
+        statements:
+          - Sid: DenyNonSSLRequests
+            Effect: Deny
+            Action: "s3:*"
+            Principal: "*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  # Alert on root account console login
+  - name: root-login-alert
+    resource: aws.account
+    comment: |
+      Fires an SNS notification on any root account console login.
+      Root login is a critical-severity indicator.
+      Mapped to CIS AWS 1.7 and NIST AC-2.
+    events:
+      - source: aws.signin
+        event: ConsoleLogin
+        ids: "userIdentity.type"
+    filters:
+      - type: event
+        key: "userIdentity.type"
+        value: Root
+    actions:
+      - type: notify
+        to:
+          - security-team@yourdomain.com
+        subject: "CRITICAL: Root account console login detected"
+        violation_desc: "Root account was used to log into the AWS console."
+        action_desc: "Immediately verify if this was authorized. If not, rotate all credentials and review CloudTrail for subsequent actions."
+        transport:
+          type: sns
+          topic: arn:aws:sns:us-east-1:ACCOUNT_ID:security-alerts
+
+  # Detect IAM users with console access and no MFA
+  - name: iam-users-mfa-not-enabled
+    resource: aws.iam-user
+    comment: |
+      Flags IAM users with console access who do not have MFA enabled.
+      Mapped to CIS AWS 1.10 and NIST IA-2.
+    filters:
+      - type: credential
+        key: mfa_active
+        value: false
+      - type: credential
+        key: password_enabled
+        value: true
+    actions:
+      - type: notify
+        to:
+          - security-team@yourdomain.com
+        subject: "WARNING: IAM user without MFA detected"
+        transport:
+          type: sns
+          topic: arn:aws:sns:us-east-1:ACCOUNT_ID:security-alerts
